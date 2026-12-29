@@ -1,0 +1,214 @@
+{
+  "name": "HRMS - Leave Balance",
+  "nodes": [
+    {
+      "parameters": {
+        "path": "leaves/balance",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "9bb7662f-b611-4e1f-8017-752b253a1b98",
+      "name": "Leave Balance Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const input = $input.first().json;\nconst q = input.query ?? input;\nconst fail = message => [{ json: { ok: false, success: false, message } }];\nconst employee_id = Number(q.employee_id);\nconst year = Number(q.year || new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Karachi' }).slice(0, 4));\n\nif (!Number.isInteger(employee_id) || employee_id <= 0) return fail('A valid employee_id is required.');\nif (!Number.isInteger(year) || year < 2000 || year > 2100) return fail('year must be like 2026.');\n\nreturn [{ json: { ok: true, employee_id, year } }];"
+      },
+      "id": "d9f89b3c-209e-4253-98f3-b760a9ad566c",
+      "name": "Validate Balance Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "8e9c9282-0883-488c-b2fd-655ed85eb6eb",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "123fcda8-1caa-4848-9f73-0ee457c4abe8",
+      "name": "Is Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        448,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n    (SELECT first_name || ' ' || last_name FROM employees WHERE id = $1::int) AS employee_name,\n    lp.leave_type,\n    lp.days_per_year AS total,\n    COALESCE(SUM(lr.days) FILTER (WHERE LOWER(TRIM(lr.status)) = 'approved'), 0)::int AS used,\n    COALESCE(SUM(lr.days) FILTER (WHERE LOWER(TRIM(lr.status)) = 'pending'), 0)::int AS pending,\n    (lp.days_per_year - COALESCE(SUM(lr.days) FILTER (WHERE LOWER(TRIM(lr.status)) = 'approved'), 0))::int AS remaining\nFROM leave_policy lp\nLEFT JOIN leave_requests lr\n       ON lr.leave_type = lp.leave_type\n      AND lr.employee_id = $1::int\n      AND EXTRACT(YEAR FROM lr.start_date)::int = $2::int\nGROUP BY lp.leave_type, lp.days_per_year\nORDER BY lp.leave_type;",
+        "options": {
+          "queryReplacement": "={{ [$json.employee_id, $json.year] }}"
+        }
+      },
+      "id": "0efe2639-cff5-4f74-b424-52408d240269",
+      "name": "Get Leave Balance",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        672,
+        -96
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const rows = $input.all().map(i => i.json).filter(r => r.leave_type);\nconst v = $('Validate Balance Request').first().json;\n\nif (!rows.length || !rows[0].employee_name) {\n  return [{ json: { success: false, message: `Employee with ID ${v.employee_id} not found.` } }];\n}\n\nconst summary = rows.map(r => `${r.leave_type}: ${r.remaining} of ${r.total} day(s) left` + (r.pending ? ` (${r.pending} pending)` : '')).join(', ');\n\nreturn [{\n  json: {\n    success: true,\n    message: `Leave balance ${v.year} for ${rows[0].employee_name} — ${summary}.`,\n    data: {\n      employee_id: v.employee_id,\n      employee_name: rows[0].employee_name,\n      year: v.year,\n      balances: rows.map(({ employee_name, ...r }) => r)\n    }\n  }\n}];"
+      },
+      "id": "bafb986b-9b46-4fc7-8ae5-2ac0b82366bd",
+      "name": "Format Success",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        896,
+        -192
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const error = $input.first().json;\nconst msg = String(error.message || error.error || '');\n\nlet message = 'Database error. Please check the provided information and try again.';\nif (msg.includes('employees_email_key') || msg.includes('duplicate key')) message = 'An employee with this email already exists. Please use a different email.';\nelse if (msg.includes('foreign key')) message = 'Employee not found. Please check the employee ID.';\nelse if (msg.includes('check constraint')) message = 'Invalid value provided. Please check the data and try again.';\nelse if (msg.includes('invalid input syntax')) message = 'Invalid format. Dates must be YYYY-MM-DD and IDs must be numbers.';\n\nreturn [{ json: { success: false, message, error: msg } }];"
+      },
+      "id": "c6e4ca7e-e555-4b92-a17f-b0355a1acca6",
+      "name": "Format Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        896,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {}
+      },
+      "id": "f138ad30-78ef-4d0b-81a8-f7818d03b86a",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        1120,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Leave Balance Webhook": {
+      "main": [
+        [
+          {
+            "node": "Validate Balance Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Balance Request": {
+      "main": [
+        [
+          {
+            "node": "Is Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Valid?": {
+      "main": [
+        [
+          {
+            "node": "Get Leave Balance",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Leave Balance": {
+      "main": [
+        [
+          {
+            "node": "Format Success",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Success": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Error": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

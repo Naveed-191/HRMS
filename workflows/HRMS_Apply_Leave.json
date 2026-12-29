@@ -1,0 +1,329 @@
+{
+  "name": "HRMS - Apply Leave",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "leaves/apply",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "508705f7-904a-489a-b4ad-682280c69b4b",
+      "name": "Apply Leave Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const input = $input.first().json;\nconst body = input.body ?? input;\nconst fail = message => [{ json: { ok: false, success: false, message } }];\nconst isDate = d => /^\\d{4}-\\d{2}-\\d{2}$/.test(d) && !isNaN(new Date(d + 'T00:00:00Z'));\nconst today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Karachi' }); // YYYY-MM-DD\nconst WEEKLY_OFF = [0]; // 0 = Sunday (weekly off, not counted as leave)\n\nconst employee_id = Number(body.employee_id);\nconst leave_type = String(body.leave_type ?? '').trim().toLowerCase();\nconst start_date = String(body.start_date ?? '').trim();\nconst end_date = String(body.end_date || start_date).trim();\nconst reason = body.reason ? String(body.reason).trim() : null;\n\nif (!Number.isInteger(employee_id) || employee_id <= 0) return fail('A valid employee_id is required.');\nif (!['annual', 'casual'].includes(leave_type)) return fail(\"leave_type must be 'annual' or 'casual'.\");\nif (!isDate(start_date) || !isDate(end_date)) return fail('start_date and end_date must be in YYYY-MM-DD format.');\nif (end_date < start_date) return fail('end_date cannot be before start_date.');\nif (start_date < today) return fail('Leave cannot be applied for past dates.');\nif (start_date.slice(0, 4) !== end_date.slice(0, 4)) return fail('Leave must start and end in the same year. Please apply separately for each year.');\n\n// Count working days (skip weekly off)\nlet days = 0;\nfor (let d = new Date(start_date + 'T00:00:00Z'); d <= new Date(end_date + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + 1)) {\n  if (!WEEKLY_OFF.includes(d.getUTCDay())) days++;\n}\nif (days === 0) return fail('The selected dates are weekly off days only.');\n\nreturn [{ json: { ok: true, employee_id, leave_type, start_date, end_date, days, reason } }];"
+      },
+      "id": "3f6dbd87-7af7-4c4a-9795-89070c52506d",
+      "name": "Validate Leave Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "d9d58816-1b83-43fe-9f97-6456a3764112",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "0f712939-cd61-4451-baf5-af03f30a3704",
+      "name": "Is Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        448,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n    EXISTS (SELECT 1 FROM employees WHERE id = $1::int) AS employee_exists,\n    (SELECT days_per_year FROM leave_policy WHERE leave_type = $2) AS entitlement,\n    (SELECT COALESCE(SUM(days), 0)::int\n       FROM leave_requests\n      WHERE employee_id = $1::int\n        AND leave_type = $2\n        AND LOWER(TRIM(status)) IN ('approved', 'pending')\n        AND EXTRACT(YEAR FROM start_date)::int = EXTRACT(YEAR FROM $3::date)::int) AS used_or_pending,\n    (SELECT COUNT(*)::int\n       FROM leave_requests\n      WHERE employee_id = $1::int\n        AND LOWER(TRIM(status)) IN ('approved', 'pending')\n        AND start_date <= $4::date\n        AND end_date >= $3::date) AS overlaps;",
+        "options": {
+          "queryReplacement": "={{ [$json.employee_id, $json.leave_type, $json.start_date, $json.end_date] }}"
+        }
+      },
+      "id": "03bd0819-6240-450c-b7f9-aa57ac6e55d5",
+      "name": "Check Balance & Overlap",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        672,
+        -96
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const fail = message => [{ json: { ok: false, success: false, message } }];\nconst req = $('Validate Leave Request').first().json;\nconst c = $input.first().json;\n\nif (!c.employee_exists) return fail(`Employee with ID ${req.employee_id} not found.`);\nif (c.overlaps > 0) return fail('A pending or approved leave already exists on these dates.');\n\nconst remaining = Number(c.entitlement) - Number(c.used_or_pending);\nif (req.days > remaining) {\n  return fail(`Insufficient ${req.leave_type} leave balance. Requested ${req.days} day(s), available ${Math.max(remaining, 0)} day(s) (pending requests included).`);\n}\n\nreturn [{ json: { ok: true, ...req, remaining_after: remaining - req.days } }];"
+      },
+      "id": "ee4bdd62-51f4-4b21-badb-c8d8f9054ae0",
+      "name": "Decide Eligibility",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        896,
+        -96
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "3ce12d3a-5fa2-4f69-850d-4f6f603a377a",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "9a68da8f-22c6-42f8-8398-f2fe6debec58",
+      "name": "Is Eligible?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1120,
+        -96
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH ins AS (\n    INSERT INTO leave_requests (employee_id, leave_type, start_date, end_date, reason)\n    VALUES ($1::int, $2, $3::date, $4::date, $5)\n    RETURNING *\n)\nSELECT\n    ins.id,\n    ins.employee_id,\n    e.first_name || ' ' || e.last_name AS employee_name,\n    ins.leave_type,\n    to_char(ins.start_date, 'YYYY-MM-DD') AS start_date,\n    to_char(ins.end_date, 'YYYY-MM-DD') AS end_date,\n    ins.days,\n    ins.reason,\n    ins.status,\n    ins.reviewed_by,\n    ins.review_note,\n    to_char(ins.applied_at AT TIME ZONE 'Asia/Karachi', 'YYYY-MM-DD HH24:MI') AS applied_at,\n    to_char(ins.reviewed_at AT TIME ZONE 'Asia/Karachi', 'YYYY-MM-DD HH24:MI') AS reviewed_at\nFROM ins\nJOIN employees e ON e.id = ins.employee_id;",
+        "options": {
+          "queryReplacement": "={{ [$json.employee_id, $json.leave_type, $json.start_date, $json.end_date, $json.reason] }}"
+        }
+      },
+      "id": "633c9f49-7603-4880-b2fa-bfe224e28d23",
+      "name": "Insert Leave Request",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1344,
+        -192
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const r = $input.first().json;\nconst d = $('Decide Eligibility').first().json;\n\nif (!r.id) return [{ json: { success: false, message: 'Leave request could not be saved. Please try again.' } }];\n\nreturn [{\n  json: {\n    success: true,\n    message: `Leave request #${r.id} submitted for ${r.employee_name}: ${r.days} ${r.leave_type} day(s) from ${r.start_date} to ${r.end_date}. Status: pending approval. Remaining after approval: ${d.remaining_after} day(s).`,\n    data: r\n  }\n}];"
+      },
+      "id": "0e907dde-212a-4cdc-829e-48cb33ff7972",
+      "name": "Format Success",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1568,
+        -288
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const error = $input.first().json;\nconst msg = String(error.message || error.error || '');\n\nlet message = 'Database error. Please check the provided information and try again.';\nif (msg.includes('employees_email_key') || msg.includes('duplicate key')) message = 'An employee with this email already exists. Please use a different email.';\nelse if (msg.includes('foreign key')) message = 'Employee not found. Please check the employee ID.';\nelse if (msg.includes('check constraint')) message = 'Invalid value provided. Please check the data and try again.';\nelse if (msg.includes('invalid input syntax')) message = 'Invalid format. Dates must be YYYY-MM-DD and IDs must be numbers.';\n\nreturn [{ json: { success: false, message, error: msg } }];"
+      },
+      "id": "2c1a4ecb-a31e-4be7-8861-af71e067bfa1",
+      "name": "Format Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1568,
+        96
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {}
+      },
+      "id": "3a53ab57-f786-4f31-8a4c-9fcbe89a5996",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        1792,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Apply Leave Webhook": {
+      "main": [
+        [
+          {
+            "node": "Validate Leave Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Leave Request": {
+      "main": [
+        [
+          {
+            "node": "Is Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Valid?": {
+      "main": [
+        [
+          {
+            "node": "Check Balance & Overlap",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Balance & Overlap": {
+      "main": [
+        [
+          {
+            "node": "Decide Eligibility",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decide Eligibility": {
+      "main": [
+        [
+          {
+            "node": "Is Eligible?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Eligible?": {
+      "main": [
+        [
+          {
+            "node": "Insert Leave Request",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert Leave Request": {
+      "main": [
+        [
+          {
+            "node": "Format Success",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Success": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Error": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

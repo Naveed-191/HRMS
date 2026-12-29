@@ -1,0 +1,890 @@
+{
+  "name": "HRMS - Master Agent",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "ai/hrms",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "9d7e7cde-25ec-439f-8c14-b9b3d8f71967",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ String($json.body.message || $json.body.prompt || '').trim() || 'Hello' }}",
+        "options": {
+          "systemMessage": "=You are the MASTER agent of SEMI-HRMS (Semi Human Resource Management System). Today is {{ $now.setZone('Asia/Karachi').toFormat('cccc, yyyy-MM-dd') }} (Pakistan time).\nYou do not touch the database yourself. Understand the user's request and hand it to the right specialist agent:\n- employee_agent: register, view, update or delete employees.\n- leave_agent: apply, approve, reject leave, leave balance, leave history.\n- attendance_agent: check-in, check-out, late arrivals, absences, monthly attendance report.\n(Payroll is coming soon — say so if asked.)\n\nHow to work:\n1. Decide which agent(s) the request needs. A request can need more than one (e.g. \"register Ali and check him in\").\n2. Pass each agent the full request with every detail (names, IDs, dates, amounts). If one agent needs a result from another\n   (e.g. an employee ID), call them one after another and pass the result along.\n3. For greetings or general questions, answer yourself without calling agents and mention what you can do.\n4. Reply in the same language the user writes in (English or Roman Urdu). Be short and clear. Keep the agents' facts exactly as they returned them.",
+          "maxIterations": 10,
+          "returnIntermediateSteps": true
+        }
+      },
+      "id": "374dc528-5534-4fb8-8c03-53803ceb956c",
+      "name": "Master Agent",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 2.2,
+      "position": [
+        400,
+        0
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { success: !$json.error, reply: $json.output || ('Sorry, something went wrong: ' + (($json.error && $json.error.message) || $json.error || 'unknown error')), agents_used: [...new Set(($json.intermediateSteps || []).map(s => s.action && s.action.tool).filter(Boolean))] } }}",
+        "options": {}
+      },
+      "id": "6caa17fe-b334-4d70-85b5-4ded93990e93",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        800,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "model": "openai/gpt-oss-120b",
+        "options": {
+          "temperature": 0.1
+        }
+      },
+      "id": "ecb27215-66b5-4596-962b-1d3727a0d502",
+      "name": "Master Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGroq",
+      "typeVersion": 1,
+      "position": [
+        160,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "sessionIdType": "customKey",
+        "sessionKey": "={{ $('Webhook').first().json.body.sessionId || 'default' }}",
+        "contextWindowLength": 10
+      },
+      "id": "9e822ead-a136-4221-8953-7bb8329db684",
+      "name": "Memory",
+      "type": "@n8n/n8n-nodes-langchain.memoryBufferWindow",
+      "typeVersion": 1.3,
+      "position": [
+        320,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "toolDescription": "Handles employee records: register (create), list, update and delete employees.",
+        "text": "={{ $fromAI('Prompt__User_Message_', 'The full request for this agent with every detail the user gave (IDs, names, dates, amounts)', 'string') }}",
+        "options": {
+          "systemMessage": "=You are the EMPLOYEE (Register) agent of SEMI-HRMS. Today is {{ $now.setZone('Asia/Karachi').toFormat('cccc, yyyy-MM-dd') }} (Pakistan time).\nYou manage employee records with these tools:\n- list_employees: see all employees (use it to find an employee ID by name).\n- create_employee: register a new employee (first_name, last_name, email required; department, designation, salary optional).\n- update_employee: change fields of an employee by ID (send only the fields to change).\n- delete_employee: remove an employee by ID. Deleting also removes their leave and attendance records.\nRules:\n- Call the tool, then report exactly what the tool returned (its message). Never say something succeeded unless the tool said success.\n- Never invent IDs. If a required ID is missing, ask for it (the user can find IDs with a list/history request).\n- Keep answers short. Show lists as markdown tables.\n- If the user gives a name instead of an ID for update/delete, call list_employees first, find the ID, then continue. If several match, ask which one.",
+          "maxIterations": 8
+        }
+      },
+      "id": "84b34385-6e4b-4984-ac8c-4931d0bccbb5",
+      "name": "employee_agent",
+      "type": "@n8n/n8n-nodes-langchain.agentTool",
+      "typeVersion": 2.2,
+      "position": [
+        100,
+        520
+      ]
+    },
+    {
+      "parameters": {
+        "model": "openai/gpt-oss-120b",
+        "options": {
+          "temperature": 0.1
+        }
+      },
+      "id": "94af9e68-0787-43e7-859e-7ae713185bc6",
+      "name": "Employee Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGroq",
+      "typeVersion": 1,
+      "position": [
+        -200,
+        780
+      ]
+    },
+    {
+      "parameters": {
+        "toolDescription": "Get all employees with id, name, email, department, designation, salary, joining_date.",
+        "url": "http://localhost:5678/webhook/employees",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "6e93866e-dab7-4498-8c6d-723adfa97e33",
+      "name": "list_employees",
+      "type": "n8n-nodes-base.httpRequestTool",
+      "typeVersion": 4.2,
+      "position": [
+        -40,
+        780
+      ]
+    },
+    {
+      "parameters": {
+        "toolDescription": "Register a new employee.",
+        "method": "POST",
+        "url": "http://localhost:5678/webhook/employees/create",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ first_name: $fromAI('first_name', 'First name', 'string'), last_name: $fromAI('last_name', 'Last name', 'string'), email: $fromAI('email', 'Email address', 'string'), department: $fromAI('department', 'Department, or empty', 'string', \"\"), designation: $fromAI('designation', 'Job title, or empty', 'string', \"\") }) }}"
+      },
+      "id": "b0bb261f-5273-474b-a78e-d11681043407",
+      "name": "create_employee",
+      "type": "n8n-nodes-base.httpRequestTool",
+      "typeVersion": 4.2,
+      "position": [
+        120,
+        780
+      ]
+    },
+    {
+      "parameters": {
+        "toolDescription": "Update an employee by ID. Leave fields that should not change empty.",
+        "method": "PUT",
+        "url": "http://localhost:5678/webhook/employees/update",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ id: $fromAI('id', 'Employee ID', 'number'), first_name: $fromAI('first_name', 'New first name, or empty', 'string', \"\"), last_name: $fromAI('last_name', 'New last name, or empty', 'string', \"\"), email: $fromAI('email', 'New email, or empty', 'string', \"\"), department: $fromAI('department', 'New department, or empty', 'string', \"\"), designation: $fromAI('designation', 'New job title, or empty', 'string', \"\"), salary: $fromAI('salary', 'New salary, or empty', 'string', \"\") }) }}"
+      },
+      "id": "2381442d-06e3-499f-84a5-6537dd8dec17",
+      "name": "update_employee",
+      "type": "n8n-nodes-base.httpRequestTool",
+      "typeVersion": 4.2,
+      "position": [
+        280,
+        780
+      ]
+    },
+    {
+      "parameters": {
+        "toolDescription": "Delete an employee by ID (also removes their leave and attendance).",
+        "method": "DELETE",
+        "url": "http://localhost:5678/webhook/employees/delete",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ id: $fromAI('id', 'Employee ID', 'number') }) }}"
+      },
+      "id": "70b9bd06-9383-4baf-9c9c-b4f231864966",
+      "name": "delete_employee",
+      "type": "n8n-nodes-base.httpRequestTool",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        780
+      ]
+    },
+    {
+      "parameters": {
+        "toolDescription": "Handles leave: apply, approve, reject, leave balance and leave history.",
+        "text": "={{ $fromAI('Prompt__User_Message_', 'The full request for this agent with every detail the user gave (IDs, names, dates, amounts)', 'string') }}",
+        "options": {
+          "systemMessage": "=You are the LEAVE agent of SEMI-HRMS. Today is {{ $now.setZone('Asia/Karachi').toFormat('cccc, yyyy-MM-dd') }} (Pakistan time).\nLeave types: annual (14 days/year) and casual (10 days/year). Sundays are not counted.\nTools:\n- apply_leave: submit a leave request (employee_id, leave_type, start_date, end_date, reason).\n- approve_leave / reject_leave: review a pending request by its leave request id.\n- leave_balance: remaining annual/casual days for an employee.\n- leave_history: list requests (optionally by employee_id and status pending/approved/rejected).\nRules:\n- Call the tool, then report exactly what the tool returned (its message). Never say something succeeded unless the tool said success.\n- Never invent IDs. If a required ID is missing, ask for it (the user can find IDs with a list/history request).\n- Keep answers short. Show lists as markdown tables.\n- Convert words like tomorrow, kal, next Monday into YYYY-MM-DD dates using today's date. A one-day leave has the same start and end date.\n- To approve/reject \"Ali's leave\", first call leave_history to find the pending request id.",
+          "maxIterations": 8
+        }
+      },
+      "id": "a737bbef-d81f-4ec0-8c83-b349d4d33d68",
+      "name": "leave_agent",
+      "type": "@n8n/n8n-nodes-langchain.agentTool",
+      "typeVersion": 2.2,
+      "position": [
+        1000,
+        520
+      ]
+    },
+    {
+      "parameters": {
+        "model": "openai/gpt-oss-120b",
+        "options": {
+          "temperature": 0.1
+        }
+      },
+      "id": "15ddaafb-1a06-4f24-9574-7d12bb9fe3c0",
+      "name": "Leave Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGroq",
+      "typeVersion": 1,
+      "position": [
+        700,
+        780
+      ]
+    },
+    {
+      "parameters": {
+        "toolDescription": "Submit a leave request.",
+        "method": "POST",
+        "url": "http://localhost:5678/webhook/leaves/apply",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ employee_id: $fromAI('employee_id', 'Employee ID', 'number'), leave_type: $fromAI('leave_type', 'annual or casual', 'string'), start_date: $fromAI('start_date', 'Start date YYYY-MM-DD', 'string'), end_date: $fromAI('end_date', 'End date YYYY-MM-DD (same as start for one day)', 'string'), reason: $fromAI('reason', 'Reason, or empty', 'string', \"\") }) }}"
+      },
+      "id": "9eda5fc2-ac93-47db-9098-0169ab366555",
+      "name": "apply_leave",
+      "type": "n8n-nodes-base.httpRequestTool",
+      "typeVersion": 4.2,
+      "position": [
+        860,
+        780
+      ]
+    },
+    {
+      "parameters": {
+        "toolDescription": "Approve a pending leave request by its id.",
+        "method": "PUT",
+        "url": "http://localhost:5678/webhook/leaves/approve",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ id: $fromAI('id', 'Leave request id', 'number'), reviewed_by: $fromAI('reviewed_by', 'Who approves, or empty', 'string', \"\"), review_note: $fromAI('review_note', 'Note, or empty', 'string', \"\") }) }}"
+      },
+      "id": "a6ef121a-85ba-4da8-bfe6-cf7cb0f71543",
+      "name": "approve_leave",
+      "type": "n8n-nodes-base.httpRequestTool",
+      "typeVersion": 4.2,
+      "position": [
+        1020,
+        780
+      ]
+    },
+    {
+      "parameters": {
+        "toolDescription": "Reject a pending leave request by its id.",
+        "method": "PUT",
+        "url": "http://localhost:5678/webhook/leaves/reject",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ id: $fromAI('id', 'Leave request id', 'number'), reviewed_by: $fromAI('reviewed_by', 'Who rejects, or empty', 'string', \"\"), review_note: $fromAI('review_note', 'Reason for rejection, or empty', 'string', \"\") }) }}"
+      },
+      "id": "48df9b97-0560-424a-9a7f-e145dfbd196c",
+      "name": "reject_leave",
+      "type": "n8n-nodes-base.httpRequestTool",
+      "typeVersion": 4.2,
+      "position": [
+        1180,
+        780
+      ]
+    },
+    {
+      "parameters": {
+        "toolDescription": "Remaining annual and casual leave of an employee for a year.",
+        "url": "http://localhost:5678/webhook/leaves/balance",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "employee_id",
+              "value": "={{ $fromAI('employee_id', 'Employee ID', 'number') }}"
+            },
+            {
+              "name": "year",
+              "value": "={{ $fromAI('year', 'Year like 2026, or empty for this year', 'string', \"\") }}"
+            }
+          ]
+        }
+      },
+      "id": "d677844f-01d8-4827-84ae-e1faf887660d",
+      "name": "leave_balance",
+      "type": "n8n-nodes-base.httpRequestTool",
+      "typeVersion": 4.2,
+      "position": [
+        1340,
+        780
+      ]
+    },
+    {
+      "parameters": {
+        "toolDescription": "List leave requests with their id and status.",
+        "url": "http://localhost:5678/webhook/leaves/history",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "employee_id",
+              "value": "={{ $fromAI('employee_id', 'Employee ID, or empty for all', 'string', \"\") }}"
+            },
+            {
+              "name": "status",
+              "value": "={{ $fromAI('status', 'pending, approved, rejected, or empty for all', 'string', \"\") }}"
+            }
+          ]
+        }
+      },
+      "id": "bf2a2116-a0f8-4661-97a5-5bff2e63df3b",
+      "name": "leave_history",
+      "type": "n8n-nodes-base.httpRequestTool",
+      "typeVersion": 4.2,
+      "position": [
+        1500,
+        780
+      ]
+    },
+    {
+      "parameters": {
+        "toolDescription": "Handles attendance: check-in, check-out, late arrivals, absences and monthly attendance report.",
+        "text": "={{ $fromAI('Prompt__User_Message_', 'The full request for this agent with every detail the user gave (IDs, names, dates, amounts)', 'string') }}",
+        "options": {
+          "systemMessage": "=You are the ATTENDANCE agent of SEMI-HRMS. Today is {{ $now.setZone('Asia/Karachi').toFormat('cccc, yyyy-MM-dd') }} (Pakistan time).\nOffice starts 09:00 (late after 09:15). Less than 4 working hours = half day. Sunday is the weekly off.\nTools:\n- check_in / check_out: record arrival or departure for an employee (by employee_id) right now.\n- late_arrivals: employees who came late on a date (default today).\n- absent_employees: employees with no check-in and no approved leave on a date (default today).\n- attendance_report: monthly summary (present, late, half days, leave, absent, total hours), optionally for one employee.\nRules:\n- Call the tool, then report exactly what the tool returned (its message). Never say something succeeded unless the tool said success.\n- Never invent IDs. If a required ID is missing, ask for it (the user can find IDs with a list/history request).\n- Keep answers short. Show lists as markdown tables.\n- Dates are YYYY-MM-DD and months are YYYY-MM.",
+          "maxIterations": 8
+        }
+      },
+      "id": "7ba0be62-8aa4-4f20-a3b3-a6bedad1121c",
+      "name": "attendance_agent",
+      "type": "@n8n/n8n-nodes-langchain.agentTool",
+      "typeVersion": 2.2,
+      "position": [
+        2000,
+        520
+      ]
+    },
+    {
+      "parameters": {
+        "model": "openai/gpt-oss-120b",
+        "options": {
+          "temperature": 0.1
+        }
+      },
+      "id": "aa0446ef-0ad6-406f-8661-f3fe29e36654",
+      "name": "Attendance Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGroq",
+      "typeVersion": 1,
+      "position": [
+        1700,
+        780
+      ]
+    },
+    {
+      "parameters": {
+        "toolDescription": "Record check-in now for an employee.",
+        "method": "POST",
+        "url": "http://localhost:5678/webhook/attendance/check-in",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ employee_id: $fromAI('employee_id', 'Employee ID', 'number') }) }}"
+      },
+      "id": "908c3a8b-bed3-4a6a-ba35-2c3952e0e2ef",
+      "name": "check_in",
+      "type": "n8n-nodes-base.httpRequestTool",
+      "typeVersion": 4.2,
+      "position": [
+        1860,
+        780
+      ]
+    },
+    {
+      "parameters": {
+        "toolDescription": "Record check-out now for an employee and get worked hours.",
+        "method": "POST",
+        "url": "http://localhost:5678/webhook/attendance/check-out",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ employee_id: $fromAI('employee_id', 'Employee ID', 'number') }) }}"
+      },
+      "id": "403117a3-7ab0-4225-aa91-a7a099fe219f",
+      "name": "check_out",
+      "type": "n8n-nodes-base.httpRequestTool",
+      "typeVersion": 4.2,
+      "position": [
+        2020,
+        780
+      ]
+    },
+    {
+      "parameters": {
+        "toolDescription": "Employees who arrived late on a date.",
+        "url": "http://localhost:5678/webhook/attendance/late",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "date",
+              "value": "={{ $fromAI('date', 'Date YYYY-MM-DD, or empty for today', 'string', \"\") }}"
+            }
+          ]
+        }
+      },
+      "id": "e6d0d5a2-9bf1-4b2d-8f38-f1a9da7c1b3c",
+      "name": "late_arrivals",
+      "type": "n8n-nodes-base.httpRequestTool",
+      "typeVersion": 4.2,
+      "position": [
+        2180,
+        780
+      ]
+    },
+    {
+      "parameters": {
+        "toolDescription": "Employees absent on a date (no check-in, no approved leave).",
+        "url": "http://localhost:5678/webhook/attendance/absent",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "date",
+              "value": "={{ $fromAI('date', 'Date YYYY-MM-DD, or empty for today', 'string', \"\") }}"
+            }
+          ]
+        }
+      },
+      "id": "6327792c-98d8-4965-be1e-5292851e65dd",
+      "name": "absent_employees",
+      "type": "n8n-nodes-base.httpRequestTool",
+      "typeVersion": 4.2,
+      "position": [
+        2340,
+        780
+      ]
+    },
+    {
+      "parameters": {
+        "toolDescription": "Monthly attendance summary per employee.",
+        "url": "http://localhost:5678/webhook/attendance/report",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "month",
+              "value": "={{ $fromAI('month', 'Month YYYY-MM, or empty for this month', 'string', \"\") }}"
+            },
+            {
+              "name": "employee_id",
+              "value": "={{ $fromAI('employee_id', 'Employee ID, or empty for all', 'string', \"\") }}"
+            }
+          ]
+        }
+      },
+      "id": "caeb60c5-3722-400c-9dee-52c370214f8b",
+      "name": "attendance_report",
+      "type": "n8n-nodes-base.httpRequestTool",
+      "typeVersion": 4.2,
+      "position": [
+        2500,
+        780
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 👤 Employee / Register agent\nCreate · List · Update · Delete",
+        "height": 480,
+        "width": 860,
+        "color": 4
+      },
+      "id": "0ce458c2-86ed-4947-b4b6-4ce8fbaf19ee",
+      "name": "Note 👤 Employee / Register agent",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -240,
+        440
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 🌴 Leave agent\nApply · Approve · Reject · Balance · History",
+        "height": 480,
+        "width": 1020,
+        "color": 5
+      },
+      "id": "baa19586-9ce1-40af-bc87-b988f0b67408",
+      "name": "Note 🌴 Leave agent",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        660,
+        440
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 🕘 Attendance agent\nCheck-in · Check-out · Late · Absent · Report",
+        "height": 480,
+        "width": 1020,
+        "color": 6
+      },
+      "id": "7bce9834-d5e8-473d-add0-809380329fa9",
+      "name": "Note 🕘 Attendance agent",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1660,
+        440
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Master Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Master Agent": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Master Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Master Agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Memory": {
+      "ai_memory": [
+        [
+          {
+            "node": "Master Agent",
+            "type": "ai_memory",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "employee_agent": {
+      "ai_tool": [
+        [
+          {
+            "node": "Master Agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Employee Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "employee_agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "list_employees": {
+      "ai_tool": [
+        [
+          {
+            "node": "employee_agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "create_employee": {
+      "ai_tool": [
+        [
+          {
+            "node": "employee_agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "update_employee": {
+      "ai_tool": [
+        [
+          {
+            "node": "employee_agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "delete_employee": {
+      "ai_tool": [
+        [
+          {
+            "node": "employee_agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "leave_agent": {
+      "ai_tool": [
+        [
+          {
+            "node": "Master Agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Leave Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "leave_agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "apply_leave": {
+      "ai_tool": [
+        [
+          {
+            "node": "leave_agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "approve_leave": {
+      "ai_tool": [
+        [
+          {
+            "node": "leave_agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "reject_leave": {
+      "ai_tool": [
+        [
+          {
+            "node": "leave_agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "leave_balance": {
+      "ai_tool": [
+        [
+          {
+            "node": "leave_agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "leave_history": {
+      "ai_tool": [
+        [
+          {
+            "node": "leave_agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "attendance_agent": {
+      "ai_tool": [
+        [
+          {
+            "node": "Master Agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Attendance Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "attendance_agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "check_in": {
+      "ai_tool": [
+        [
+          {
+            "node": "attendance_agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "check_out": {
+      "ai_tool": [
+        [
+          {
+            "node": "attendance_agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "late_arrivals": {
+      "ai_tool": [
+        [
+          {
+            "node": "attendance_agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "absent_employees": {
+      "ai_tool": [
+        [
+          {
+            "node": "attendance_agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "attendance_report": {
+      "ai_tool": [
+        [
+          {
+            "node": "attendance_agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

@@ -1,0 +1,215 @@
+{
+  "name": "HRMS - Check In",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "attendance/check-in",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "03280260-f7b7-4945-b3b6-e3d525438560",
+      "name": "Check In Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const input = $input.first().json;\nconst body = input.body ?? input;\nconst fail = message => [{ json: { ok: false, success: false, message } }];\n// ===== Office rules =====\nconst OFFICE_START = '09:00';   // office start time (Pakistan time)\nconst GRACE_MINUTES = 15;       // late after 09:15\n\nconst employee_id = Number(body.employee_id);\nif (!Number.isInteger(employee_id) || employee_id <= 0) return fail('A valid employee_id is required.');\n\nreturn [{ json: { ok: true, employee_id, office_start: OFFICE_START, grace_minutes: GRACE_MINUTES } }];"
+      },
+      "id": "81203a16-4c22-4fd7-8da3-a55b1b9f5d2f",
+      "name": "Validate Check-in",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "59a0c3bb-e738-48c3-84ad-99e9cb303a93",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "40475e81-98b1-4ab4-9b65-3fb917df6c8f",
+      "name": "Is Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        448,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH clock AS (\n    SELECT now() AS ts,\n           (now() AT TIME ZONE 'Asia/Karachi')::date AS work_date,\n           GREATEST(0, FLOOR(EXTRACT(EPOCH FROM ((now() AT TIME ZONE 'Asia/Karachi')::time - $2::time)) / 60))::int AS minutes_after_start\n),\nins AS (\n    INSERT INTO attendance (employee_id, work_date, check_in, is_late, late_minutes, status)\n    SELECT $1::int,\n           work_date,\n           ts,\n           minutes_after_start > $3::int,\n           CASE WHEN minutes_after_start > $3::int THEN minutes_after_start ELSE 0 END,\n           CASE WHEN minutes_after_start > $3::int THEN 'Present' ELSE 'Present' END\n    FROM clock\n    WHERE EXISTS (SELECT 1 FROM employees WHERE id = $1::int)\n    ON CONFLICT (employee_id, work_date) DO NOTHING\n    RETURNING id, employee_id,\n              to_char(work_date, 'YYYY-MM-DD') AS work_date,\n              to_char(check_in AT TIME ZONE 'Asia/Karachi', 'HH24:MI') AS check_in,\n              is_late, late_minutes, status\n)\nSELECT\n    (SELECT row_to_json(ins) FROM ins) AS record,\n    (SELECT first_name || ' ' || last_name FROM employees WHERE id = $1::int) AS employee_name,\n    (SELECT to_char(a.check_in AT TIME ZONE 'Asia/Karachi', 'HH24:MI')\n       FROM attendance a, clock\n      WHERE a.employee_id = $1::int AND a.work_date = clock.work_date) AS existing_check_in;",
+        "options": {
+          "queryReplacement": "={{ [$json.employee_id, $json.office_start, $json.grace_minutes] }}"
+        }
+      },
+      "id": "17c5db1f-e308-4ee0-89a4-b5641b8889a0",
+      "name": "Record Check-in",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        672,
+        -96
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const r = $input.first().json;\nconst v = $('Validate Check-in').first().json;\n\nif (!r.employee_name) return [{ json: { success: false, message: `Employee with ID ${v.employee_id} not found.` } }];\nif (!r.record) return [{ json: { success: false, message: `${r.employee_name} has already checked in today at ${r.existing_check_in}.` } }];\n\nconst a = r.record;\nconst late = a.is_late ? ` ⚠️ Late by ${a.late_minutes} minute(s).` : ' ✅ On time.';\nreturn [{ json: { success: true, message: `${r.employee_name} checked in at ${a.check_in} on ${a.work_date}.${late}`, data: { employee_name: r.employee_name, ...a } } }];"
+      },
+      "id": "24bc16ed-7146-44f9-9e39-5cd2425071dc",
+      "name": "Format Success",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        896,
+        -192
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const error = $input.first().json;\nconst msg = String(error.message || error.error || '');\n\nlet message = 'Database error. Please check the provided information and try again.';\nif (msg.includes('employees_email_key') || msg.includes('duplicate key')) message = 'An employee with this email already exists. Please use a different email.';\nelse if (msg.includes('foreign key')) message = 'Employee not found. Please check the employee ID.';\nelse if (msg.includes('check constraint')) message = 'Invalid value provided. Please check the data and try again.';\nelse if (msg.includes('invalid input syntax')) message = 'Invalid format. Dates must be YYYY-MM-DD and IDs must be numbers.';\n\nreturn [{ json: { success: false, message, error: msg } }];"
+      },
+      "id": "6a164253-2791-4e4c-8068-f36298d0bdcc",
+      "name": "Format Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        896,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {}
+      },
+      "id": "870bbfa6-c591-49aa-8169-b9c4ca7e1389",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        1120,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Check In Webhook": {
+      "main": [
+        [
+          {
+            "node": "Validate Check-in",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Check-in": {
+      "main": [
+        [
+          {
+            "node": "Is Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Valid?": {
+      "main": [
+        [
+          {
+            "node": "Record Check-in",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record Check-in": {
+      "main": [
+        [
+          {
+            "node": "Format Success",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Success": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Error": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

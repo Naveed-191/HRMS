@@ -1,0 +1,214 @@
+{
+  "name": "HRMS - Get All Employees",
+  "nodes": [
+    {
+      "parameters": {
+        "path": "employees",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "c159adaf-7bf8-43cd-99ee-393398400b13",
+      "name": "Get All Employees Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { ok: true } }];"
+      },
+      "id": "c11a7683-2cc9-4d7a-898e-84267f0a73cd",
+      "name": "Prepare Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "6c39fdb7-dd7f-47d4-88b4-a435e621b820",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "c6ecf18b-4a21-42ef-b84c-ccb17279ce8f",
+      "name": "Is Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        448,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT id, first_name, last_name, email, department, designation, salary::float AS salary,\n    to_char(joining_date, 'YYYY-MM-DD') AS joining_date\nFROM employees\nORDER BY id;",
+        "options": {
+          "queryReplacement": "={{ [] }}"
+        }
+      },
+      "id": "91bb869f-be20-44f1-be08-d748ab3a264c",
+      "name": "Get All Employees",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        672,
+        -96
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const rows = $input.all().map(i => i.json).filter(r => r.id);\nreturn [{ json: { success: true, message: rows.length ? `Successfully retrieved ${rows.length} employee(s).` : 'No employees found.', data: rows } }];"
+      },
+      "id": "53d7f306-bf69-4e99-9343-f4fae146f3be",
+      "name": "Format Success",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        896,
+        -192
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const error = $input.first().json;\nconst msg = String(error.message || error.error || '');\n\nlet message = 'Database error. Please check the provided information and try again.';\nif (msg.includes('employees_email_key') || msg.includes('duplicate key')) message = 'An employee with this email already exists. Please use a different email.';\nelse if (msg.includes('foreign key')) message = 'Employee not found. Please check the employee ID.';\nelse if (msg.includes('check constraint')) message = 'Invalid value provided. Please check the data and try again.';\nelse if (msg.includes('invalid input syntax')) message = 'Invalid format. Dates must be YYYY-MM-DD and IDs must be numbers.';\n\nreturn [{ json: { success: false, message, error: msg } }];"
+      },
+      "id": "bb804905-f773-4afc-b5c7-6f46cf71d200",
+      "name": "Format Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        896,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {}
+      },
+      "id": "4b2beef4-fac5-4991-b540-855b0f37834c",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        1120,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Get All Employees Webhook": {
+      "main": [
+        [
+          {
+            "node": "Prepare Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Request": {
+      "main": [
+        [
+          {
+            "node": "Is Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Valid?": {
+      "main": [
+        [
+          {
+            "node": "Get All Employees",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get All Employees": {
+      "main": [
+        [
+          {
+            "node": "Format Success",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Success": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Error": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

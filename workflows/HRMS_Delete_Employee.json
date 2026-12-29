@@ -1,0 +1,215 @@
+{
+  "name": "HRMS - Delete Employee",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "DELETE",
+        "path": "employees/delete",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "2beb6d2c-7550-48fe-914b-fa82c5d5a2b9",
+      "name": "Delete Employee Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const input = $input.first().json;\nconst body = input.body ?? input;\nconst fail = message => [{ json: { ok: false, success: false, message } }];\nconst id = Number(body.id);\nif (!Number.isInteger(id) || id <= 0) return fail('A valid employee ID is required.');\nreturn [{ json: { ok: true, id } }];"
+      },
+      "id": "b9092b57-32f1-45b7-800b-72b7a999fbf1",
+      "name": "Validate Employee ID",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "952b1c03-29e1-4f2c-8689-2f13b911ee26",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "1add8276-1f08-4a1c-9c43-a3af5e886a34",
+      "name": "Is Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        448,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "DELETE FROM employees\nWHERE id = $1::int\nRETURNING id, first_name, last_name, email, department, designation, salary::float AS salary,\n    to_char(joining_date, 'YYYY-MM-DD') AS joining_date;",
+        "options": {
+          "queryReplacement": "={{ [$json.id] }}"
+        }
+      },
+      "id": "f18c2ca5-8f82-48e2-81f7-2ba77bce4d54",
+      "name": "Delete Employee",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        672,
+        -96
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const e = $input.first().json;\nconst id = $('Validate Employee ID').first().json.id;\nif (!e.id) return [{ json: { success: false, message: `Employee with ID ${id} not found.` } }];\nreturn [{ json: { success: true, message: `Employee ${e.first_name} ${e.last_name} (ID: ${e.id}) deleted. Their leave and attendance records were removed too.`, data: e } }];"
+      },
+      "id": "f42a1eb5-7a97-4d5b-b813-32cb4b2c6a62",
+      "name": "Format Success",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        896,
+        -192
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const error = $input.first().json;\nconst msg = String(error.message || error.error || '');\n\nlet message = 'Database error. Please check the provided information and try again.';\nif (msg.includes('employees_email_key') || msg.includes('duplicate key')) message = 'An employee with this email already exists. Please use a different email.';\nelse if (msg.includes('foreign key')) message = 'Employee not found. Please check the employee ID.';\nelse if (msg.includes('check constraint')) message = 'Invalid value provided. Please check the data and try again.';\nelse if (msg.includes('invalid input syntax')) message = 'Invalid format. Dates must be YYYY-MM-DD and IDs must be numbers.';\n\nreturn [{ json: { success: false, message, error: msg } }];"
+      },
+      "id": "1cf43895-7618-43b1-ac81-9f4cb61853de",
+      "name": "Format Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        896,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {}
+      },
+      "id": "4f6e7d5b-d1f4-45e4-9065-ce3fd0b9a7f2",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        1120,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Delete Employee Webhook": {
+      "main": [
+        [
+          {
+            "node": "Validate Employee ID",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Employee ID": {
+      "main": [
+        [
+          {
+            "node": "Is Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Valid?": {
+      "main": [
+        [
+          {
+            "node": "Delete Employee",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Delete Employee": {
+      "main": [
+        [
+          {
+            "node": "Format Success",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Success": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Error": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

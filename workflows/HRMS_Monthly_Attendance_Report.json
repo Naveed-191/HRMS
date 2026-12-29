@@ -1,0 +1,214 @@
+{
+  "name": "HRMS - Monthly Attendance Report",
+  "nodes": [
+    {
+      "parameters": {
+        "path": "attendance/report",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "5efdfdfb-f144-4243-9f32-9d8d1d2fd5ff",
+      "name": "Monthly Attendance Report Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const input = $input.first().json;\nconst q = input.query ?? input;\nconst fail = message => [{ json: { ok: false, success: false, message } }];\nconst thisMonth = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Karachi' }).slice(0, 7);\nconst month = String(q.month || thisMonth).trim();\n\nif (!/^\\d{4}-(0[1-9]|1[0-2])$/.test(month)) return fail('month must be in YYYY-MM format, e.g. 2026-12.');\nif (month > thisMonth) return fail('Report cannot be generated for a future month.');\n\nlet employee_id = null;\nif (q.employee_id !== undefined && q.employee_id !== '') {\n  employee_id = Number(q.employee_id);\n  if (!Number.isInteger(employee_id) || employee_id <= 0) return fail('employee_id must be a valid number.');\n}\n\nreturn [{ json: { ok: true, month, employee_id } }];"
+      },
+      "id": "9bd70209-88f2-4261-bc48-af4017cda38a",
+      "name": "Validate Report Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "7057f03d-5881-4f2b-9fd0-9dff54bed5bf",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "8b9f2918-b724-45e5-81b4-6eb853ff759b",
+      "name": "Is Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        448,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH bounds AS (\n    SELECT to_date($1, 'YYYY-MM') AS m_start,\n           LEAST((to_date($1, 'YYYY-MM') + INTERVAL '1 month' - INTERVAL '1 day')::date,\n                 (now() AT TIME ZONE 'Asia/Karachi')::date) AS m_end\n),\ndays AS (                                                      -- working days Mon-Sat\n    SELECT g::date AS d\n    FROM bounds, generate_series(bounds.m_start, bounds.m_end, INTERVAL '1 day') AS g\n    WHERE EXTRACT(ISODOW FROM g) <> 7\n)\nSELECT\n    e.id AS employee_id,\n    e.first_name || ' ' || e.last_name AS employee_name,\n    e.department,\n    COUNT(dd.d) FILTER (WHERE e.joining_date IS NULL OR dd.d >= e.joining_date::date)::int AS working_days,\n    COUNT(a.id)::int AS present_days,\n    COUNT(a.id) FILTER (WHERE a.is_late)::int AS late_days,\n    COUNT(a.id) FILTER (WHERE a.status = 'Half Day')::int AS half_days,\n    COUNT(dd.d) FILTER (WHERE a.id IS NULL AND l.id IS NOT NULL)::int AS leave_days,\n    COUNT(dd.d) FILTER (WHERE a.id IS NULL AND l.id IS NULL\n                          AND (e.joining_date IS NULL OR dd.d >= e.joining_date::date))::int AS absent_days,\n    ROUND(COALESCE(SUM(a.work_minutes), 0) / 60.0, 2)::float AS total_hours\nFROM employees e\nCROSS JOIN days dd\nLEFT JOIN attendance a\n       ON a.employee_id = e.id AND a.work_date = dd.d\nLEFT JOIN LATERAL (\n    SELECT lr.id FROM leave_requests lr\n     WHERE lr.employee_id = e.id AND LOWER(TRIM(lr.status)) = 'approved'\n       AND dd.d BETWEEN lr.start_date AND lr.end_date\n     LIMIT 1\n) l ON true\nWHERE ($2::int IS NULL OR e.id = $2::int)\nGROUP BY e.id, e.first_name, e.last_name, e.department\nORDER BY e.id;",
+        "options": {
+          "queryReplacement": "={{ [$json.month, $json.employee_id] }}"
+        }
+      },
+      "id": "19859df1-b373-40e3-880a-22aadb286f7f",
+      "name": "Get Monthly Report",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        672,
+        -96
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const rows = $input.all().map(i => i.json).filter(r => r.employee_id);\nconst v = $('Validate Report Request').first().json;\n\nif (v.employee_id && !rows.length) {\n  return [{ json: { success: false, message: `Employee with ID ${v.employee_id} not found.` } }];\n}\n\nconst totals = rows.reduce((t, r) => ({\n  present: t.present + r.present_days, late: t.late + r.late_days,\n  absent: t.absent + r.absent_days, leave: t.leave + r.leave_days\n}), { present: 0, late: 0, absent: 0, leave: 0 });\n\nreturn [{\n  json: {\n    success: true,\n    message: `Attendance report for ${v.month}: ${rows.length} employee(s) — ${totals.present} present day(s), ${totals.late} late, ${totals.leave} on leave, ${totals.absent} absent.`,\n    data: { month: v.month, employees: rows }\n  }\n}];"
+      },
+      "id": "b03f14da-11dc-4e26-adde-20ce0c2c9daf",
+      "name": "Format Success",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        896,
+        -192
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const error = $input.first().json;\nconst msg = String(error.message || error.error || '');\n\nlet message = 'Database error. Please check the provided information and try again.';\nif (msg.includes('employees_email_key') || msg.includes('duplicate key')) message = 'An employee with this email already exists. Please use a different email.';\nelse if (msg.includes('foreign key')) message = 'Employee not found. Please check the employee ID.';\nelse if (msg.includes('check constraint')) message = 'Invalid value provided. Please check the data and try again.';\nelse if (msg.includes('invalid input syntax')) message = 'Invalid format. Dates must be YYYY-MM-DD and IDs must be numbers.';\n\nreturn [{ json: { success: false, message, error: msg } }];"
+      },
+      "id": "57af6b80-0582-4d87-b7c8-01717e683afd",
+      "name": "Format Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        896,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {}
+      },
+      "id": "26651062-c2dd-432a-b9ce-6370a56f70ff",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        1120,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Monthly Attendance Report Webhook": {
+      "main": [
+        [
+          {
+            "node": "Validate Report Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Report Request": {
+      "main": [
+        [
+          {
+            "node": "Is Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Valid?": {
+      "main": [
+        [
+          {
+            "node": "Get Monthly Report",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Monthly Report": {
+      "main": [
+        [
+          {
+            "node": "Format Success",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Success": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Error": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

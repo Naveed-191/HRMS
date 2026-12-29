@@ -1,0 +1,214 @@
+{
+  "name": "HRMS - Late Arrivals",
+  "nodes": [
+    {
+      "parameters": {
+        "path": "attendance/late",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "8e861757-9ea4-4862-91b8-aff68bf37b07",
+      "name": "Late Arrivals Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const input = $input.first().json;\nconst q = input.query ?? input;\nconst fail = message => [{ json: { ok: false, success: false, message } }];\nconst isDate = d => /^\\d{4}-\\d{2}-\\d{2}$/.test(d) && !isNaN(new Date(d + 'T00:00:00Z'));\nconst today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Karachi' }); // YYYY-MM-DD\nconst date = String(q.date || today).trim();\nif (!isDate(date)) return fail('date must be in YYYY-MM-DD format.');\n\nconst isWeeklyOff = new Date(date + 'T00:00:00Z').getUTCDay() === 0; // Sunday\nreturn [{ json: { ok: true, date, is_weekly_off: isWeeklyOff } }];"
+      },
+      "id": "8960bf1e-a5fb-4ab8-a7a5-138c07dce87c",
+      "name": "Validate Date",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "4bc2398d-a23f-4916-9ebd-c4c6c367c0be",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "d9d79f26-a193-413f-8282-27faf5c579af",
+      "name": "Is Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        448,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n    a.employee_id,\n    e.first_name || ' ' || e.last_name AS employee_name,\n    e.department,\n    to_char(a.work_date, 'YYYY-MM-DD') AS work_date,\n    to_char(a.check_in AT TIME ZONE 'Asia/Karachi', 'HH24:MI') AS check_in,\n    a.late_minutes\nFROM attendance a\nJOIN employees e ON e.id = a.employee_id\nWHERE a.work_date = $1::date\n  AND a.is_late\nORDER BY a.late_minutes DESC;",
+        "options": {
+          "queryReplacement": "={{ [$json.date] }}"
+        }
+      },
+      "id": "7bf453d8-a5df-41e9-8021-159f4dad7120",
+      "name": "Get Late Arrivals",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        672,
+        -96
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const rows = $input.all().map(i => i.json).filter(r => r.employee_id);\nconst v = $('Validate Date').first().json;\n\nreturn [{\n  json: {\n    success: true,\n    message: rows.length ? `${rows.length} employee(s) arrived late on ${v.date}.` : `No late arrivals on ${v.date}.`,\n    data: rows\n  }\n}];"
+      },
+      "id": "d98cdd41-1a32-4723-b516-f6d258489ad2",
+      "name": "Format Success",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        896,
+        -192
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const error = $input.first().json;\nconst msg = String(error.message || error.error || '');\n\nlet message = 'Database error. Please check the provided information and try again.';\nif (msg.includes('employees_email_key') || msg.includes('duplicate key')) message = 'An employee with this email already exists. Please use a different email.';\nelse if (msg.includes('foreign key')) message = 'Employee not found. Please check the employee ID.';\nelse if (msg.includes('check constraint')) message = 'Invalid value provided. Please check the data and try again.';\nelse if (msg.includes('invalid input syntax')) message = 'Invalid format. Dates must be YYYY-MM-DD and IDs must be numbers.';\n\nreturn [{ json: { success: false, message, error: msg } }];"
+      },
+      "id": "0c449d3c-a1fc-4365-8425-a3959f81c2d0",
+      "name": "Format Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        896,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {}
+      },
+      "id": "ba97ab2b-cfea-473b-ab85-01e64fb948b7",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        1120,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Late Arrivals Webhook": {
+      "main": [
+        [
+          {
+            "node": "Validate Date",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Date": {
+      "main": [
+        [
+          {
+            "node": "Is Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Valid?": {
+      "main": [
+        [
+          {
+            "node": "Get Late Arrivals",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Late Arrivals": {
+      "main": [
+        [
+          {
+            "node": "Format Success",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Success": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Error": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

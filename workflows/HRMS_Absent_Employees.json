@@ -1,0 +1,214 @@
+{
+  "name": "HRMS - Absent Employees",
+  "nodes": [
+    {
+      "parameters": {
+        "path": "attendance/absent",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "676acfbb-e3c8-4e0a-b42f-722b2ac6b773",
+      "name": "Absent Employees Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const input = $input.first().json;\nconst q = input.query ?? input;\nconst fail = message => [{ json: { ok: false, success: false, message } }];\nconst isDate = d => /^\\d{4}-\\d{2}-\\d{2}$/.test(d) && !isNaN(new Date(d + 'T00:00:00Z'));\nconst today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Karachi' }); // YYYY-MM-DD\nconst date = String(q.date || today).trim();\nif (!isDate(date)) return fail('date must be in YYYY-MM-DD format.');\n\nconst isWeeklyOff = new Date(date + 'T00:00:00Z').getUTCDay() === 0; // Sunday\nreturn [{ json: { ok: true, date, is_weekly_off: isWeeklyOff } }];"
+      },
+      "id": "00c643ae-902d-417d-8eb9-0937c8d282c6",
+      "name": "Validate Date",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "dfcd04eb-2e6d-400d-a89c-20a33bb7f92c",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "d8ca6d44-3899-4b94-a303-612e4b0051d5",
+      "name": "Is Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        448,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n    e.id AS employee_id,\n    e.first_name || ' ' || e.last_name AS employee_name,\n    e.department,\n    e.email\nFROM employees e\nWHERE EXTRACT(ISODOW FROM $1::date) <> 7                       -- Sunday = weekly off\n  AND (e.joining_date IS NULL OR e.joining_date::date <= $1::date)\n  AND NOT EXISTS (SELECT 1 FROM attendance a\n                   WHERE a.employee_id = e.id AND a.work_date = $1::date)\n  AND NOT EXISTS (SELECT 1 FROM leave_requests l\n                   WHERE l.employee_id = e.id AND LOWER(TRIM(l.status)) = 'approved'\n                     AND $1::date BETWEEN l.start_date AND l.end_date)\nORDER BY e.id;",
+        "options": {
+          "queryReplacement": "={{ [$json.date] }}"
+        }
+      },
+      "id": "8c4ef3a8-e30e-47a8-9e5b-fca3047844a1",
+      "name": "Get Absent Employees",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        672,
+        -96
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const rows = $input.all().map(i => i.json).filter(r => r.employee_id);\nconst v = $('Validate Date').first().json;\n\nif (v.is_weekly_off) return [{ json: { success: true, message: `${v.date} is a Sunday (weekly off). No absences counted.`, data: [] } }];\n\nreturn [{\n  json: {\n    success: true,\n    message: rows.length\n      ? `${rows.length} employee(s) absent on ${v.date} (no check-in and not on approved leave).`\n      : `No absences on ${v.date}. Everyone checked in or is on approved leave.`,\n    data: rows\n  }\n}];"
+      },
+      "id": "767f6a96-a386-4349-ade8-fb9b825c01ea",
+      "name": "Format Success",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        896,
+        -192
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const error = $input.first().json;\nconst msg = String(error.message || error.error || '');\n\nlet message = 'Database error. Please check the provided information and try again.';\nif (msg.includes('employees_email_key') || msg.includes('duplicate key')) message = 'An employee with this email already exists. Please use a different email.';\nelse if (msg.includes('foreign key')) message = 'Employee not found. Please check the employee ID.';\nelse if (msg.includes('check constraint')) message = 'Invalid value provided. Please check the data and try again.';\nelse if (msg.includes('invalid input syntax')) message = 'Invalid format. Dates must be YYYY-MM-DD and IDs must be numbers.';\n\nreturn [{ json: { success: false, message, error: msg } }];"
+      },
+      "id": "69c430da-dca9-47ad-9241-fc2da663ba62",
+      "name": "Format Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        896,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {}
+      },
+      "id": "b9768fb0-3da6-4cdd-a16b-67d6dd02771e",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        1120,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Absent Employees Webhook": {
+      "main": [
+        [
+          {
+            "node": "Validate Date",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Date": {
+      "main": [
+        [
+          {
+            "node": "Is Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Valid?": {
+      "main": [
+        [
+          {
+            "node": "Get Absent Employees",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Absent Employees": {
+      "main": [
+        [
+          {
+            "node": "Format Success",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Success": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Error": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

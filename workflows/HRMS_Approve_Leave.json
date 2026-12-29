@@ -1,0 +1,215 @@
+{
+  "name": "HRMS - Approve Leave",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "PUT",
+        "path": "leaves/approve",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "360d97d6-f4f4-4162-8fc4-53e8f1bf38a9",
+      "name": "Approve Leave Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const input = $input.first().json;\nconst body = input.body ?? input;\nconst fail = message => [{ json: { ok: false, success: false, message } }];\nconst id = Number(body.id ?? body.leave_id);\nif (!Number.isInteger(id) || id <= 0) return fail('A valid leave request id is required.');\n\nreturn [{ json: {\n  ok: true,\n  id,\n  reviewed_by: body.reviewed_by ? String(body.reviewed_by).trim() : 'HR',\n  review_note: body.review_note ? String(body.review_note).trim() : null\n} }];"
+      },
+      "id": "21e1a7ab-82f3-45d6-972b-257991294fe5",
+      "name": "Validate Review",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "364cb8d6-e8b4-4706-9d35-7be82a667aed",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "bb24d1d3-bc6f-4e91-8387-7906012c42be",
+      "name": "Is Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        448,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH upd AS (\n    UPDATE leave_requests\n       SET status = CASE WHEN TRIM(status) = 'Pending' THEN 'Approved' ELSE 'approved' END,\n           reviewed_by = $2,\n           review_note = $3,\n           reviewed_at = now()\n     WHERE id = $1::int\n       AND LOWER(TRIM(status)) = 'pending'\n    RETURNING *\n)\nSELECT\n    upd.id,\n    upd.employee_id,\n    e.first_name || ' ' || e.last_name AS employee_name,\n    upd.leave_type,\n    to_char(upd.start_date, 'YYYY-MM-DD') AS start_date,\n    to_char(upd.end_date, 'YYYY-MM-DD') AS end_date,\n    upd.days,\n    upd.reason,\n    upd.status,\n    upd.reviewed_by,\n    upd.review_note,\n    to_char(upd.applied_at AT TIME ZONE 'Asia/Karachi', 'YYYY-MM-DD HH24:MI') AS applied_at,\n    to_char(upd.reviewed_at AT TIME ZONE 'Asia/Karachi', 'YYYY-MM-DD HH24:MI') AS reviewed_at\nFROM upd\nJOIN employees e ON e.id = upd.employee_id;",
+        "options": {
+          "queryReplacement": "={{ [$json.id, $json.reviewed_by, $json.review_note] }}"
+        }
+      },
+      "id": "ef56766d-e649-44f8-a8d6-664fef874273",
+      "name": "Approve Leave",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        672,
+        -96
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const r = $input.first().json;\nconst id = $('Validate Review').first().json.id;\n\nif (!r.id) {\n  return [{ json: { success: false, message: `Leave request #${id} not found, or it is already approved/rejected.` } }];\n}\n\nreturn [{\n  json: {\n    success: true,\n    message: `Leave request #${r.id} of ${r.employee_name} (${r.days} ${r.leave_type} day(s), ${r.start_date} to ${r.end_date}) has been approved.`,\n    data: r\n  }\n}];"
+      },
+      "id": "675bff13-1ace-448e-b5ff-e111ab33ac7b",
+      "name": "Format Success",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        896,
+        -192
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const error = $input.first().json;\nconst msg = String(error.message || error.error || '');\n\nlet message = 'Database error. Please check the provided information and try again.';\nif (msg.includes('employees_email_key') || msg.includes('duplicate key')) message = 'An employee with this email already exists. Please use a different email.';\nelse if (msg.includes('foreign key')) message = 'Employee not found. Please check the employee ID.';\nelse if (msg.includes('check constraint')) message = 'Invalid value provided. Please check the data and try again.';\nelse if (msg.includes('invalid input syntax')) message = 'Invalid format. Dates must be YYYY-MM-DD and IDs must be numbers.';\n\nreturn [{ json: { success: false, message, error: msg } }];"
+      },
+      "id": "e0f2f143-68b7-4ead-ba70-d894a95a7c93",
+      "name": "Format Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        896,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {}
+      },
+      "id": "f981678f-79e5-4d7d-b27b-9f199c41ebd2",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        1120,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Approve Leave Webhook": {
+      "main": [
+        [
+          {
+            "node": "Validate Review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Review": {
+      "main": [
+        [
+          {
+            "node": "Is Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Valid?": {
+      "main": [
+        [
+          {
+            "node": "Approve Leave",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Approve Leave": {
+      "main": [
+        [
+          {
+            "node": "Format Success",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Success": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Error": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
